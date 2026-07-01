@@ -24,6 +24,7 @@ final class AudioSynchronizer: @unchecked Sendable {
 
     private var isBuffering = false
     private var receiveComplete = false
+    private var didComplete = false
     private var audioBuffersQueue: AudioBuffersQueue?
     private var audioFileStream: AudioFileStream?
     private var audioRenderer: AVSampleBufferAudioRenderer?
@@ -70,6 +71,7 @@ final class AudioSynchronizer: @unchecked Sendable {
 
     func prepare(type: AudioFileTypeID? = nil) {
         invalidate()
+        didComplete = false
         audioFileStream = makeFileStream(type: type)
         audioFileStream?.open()
     }
@@ -122,6 +124,7 @@ final class AudioSynchronizer: @unchecked Sendable {
     func finish() {
         audioFileStream?.finishDataParsing()
         receiveComplete = true
+        completeIfNeeded()
     }
 
     func invalidate(_ completion: @escaping @Sendable () -> Void = {}) {
@@ -289,19 +292,33 @@ final class AudioSynchronizer: @unchecked Sendable {
             guard let self else { return }
             updateCurrentBufferIfNeeded(at: time)
             if let audioBuffersQueue, let audioSynchronizer, time >= audioBuffersQueue.duration {
+                if completeIfNeeded(at: time) { return }
                 audioSynchronizer.setRate(0.0, time: audioBuffersQueue.duration)
                 onEvent(.timeChanged(audioBuffersQueue.duration))
                 onEvent(.rateChanged(0.0))
-                if dataComplete { // finished playback
-                    invalidate()
-                    onEvent(.stateChanged(.complete))
-                } else { // buffering
-                    isBuffering = true
-                }
+                isBuffering = true
             } else {
                 onEvent(.timeChanged(time))
             }
         }
+    }
+
+    @discardableResult
+    private func completeIfNeeded(at time: CMTime? = nil) -> Bool {
+        guard !didComplete,
+              dataComplete,
+              let audioSynchronizer,
+              let audioBuffersQueue else { return false }
+        let currentTime = time ?? audioSynchronizer.currentTime()
+        guard currentTime >= audioBuffersQueue.duration else { return false }
+
+        didComplete = true
+        audioSynchronizer.setRate(0.0, time: audioBuffersQueue.duration)
+        onEvent(.timeChanged(audioBuffersQueue.duration))
+        onEvent(.rateChanged(0.0))
+        invalidate()
+        onEvent(.stateChanged(.complete))
+        return true
     }
 
     private func updateCurrentBufferIfNeeded(at time: CMTime) {
